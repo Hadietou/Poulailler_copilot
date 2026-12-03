@@ -511,6 +511,19 @@ class SalesActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelect
             }
         }
 
+        val paymentsButton = TextView(this).apply {
+            text = if (sale.isFullyPaid) "VOIR LES PAIEMENTS" else "ENCAISSER UN VERSEMENT"
+            setPadding(0, 40, 0, 0)
+            setTextColor(getColor(R.color.primary))
+            gravity = android.view.Gravity.CENTER
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setOnClickListener {
+                dialog.dismiss()
+                showPaymentsDialog(sale)
+            }
+        }
+        (dialogBinding.root as ViewGroup).addView(paymentsButton)
+
         val deleteButton = TextView(this).apply {
             text = "SUPPRIMER CETTE VENTE"
             setPadding(0, 48, 0, 0)
@@ -726,6 +739,9 @@ class SalesActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelect
                 }
 
                 binding.ivPaidStatus.setOnClickListener { onStatusClick(item) }
+                // Bouton visible pour encaisser un versement tant que la vente n'est pas soldée
+                binding.btnAddPayment.visibility = if (item.isFullyPaid) View.GONE else View.VISIBLE
+                binding.btnAddPayment.setOnClickListener { onStatusClick(item) }
             }
         }
     }
