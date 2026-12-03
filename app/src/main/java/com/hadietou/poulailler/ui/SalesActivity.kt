@@ -22,8 +22,10 @@ import com.hadietou.poulailler.R
 import com.hadietou.poulailler.BuildConfig
 import com.hadietou.poulailler.data.AppDatabase
 import com.hadietou.poulailler.data.EggSale
+import com.hadietou.poulailler.data.SalePayment
 import com.hadietou.poulailler.databinding.ActivitySalesBinding
 import com.hadietou.poulailler.databinding.DialogAddSaleBinding
+import com.hadietou.poulailler.databinding.DialogSalePaymentsBinding
 import com.hadietou.poulailler.databinding.ItemSaleBinding
 import com.hadietou.poulailler.repository.FirebaseRepository
 import com.google.android.material.navigation.NavigationView
@@ -154,23 +156,148 @@ class SalesActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelect
             }
         }, { sale ->
             if (isBlocked) { showBlockingDialog(); return@SaleAdapter }
-            togglePaidStatus(sale)
+            showPaymentsDialog(sale)
         })
         binding.rvSalesHistory.layoutManager = LinearLayoutManager(this)
         binding.rvSalesHistory.adapter = adapter
     }
 
-    private fun togglePaidStatus(sale: EggSale) {
+    private fun fmt(amount: Double): String = NumberFormats.plain().format(Math.round(amount))
+
+    /** Enregistre la nouvelle liste de versements et recalcule le statut « payé ». */
+    private fun saveSalePayments(sale: EggSale, newPayments: List<SalePayment>, onDone: (() -> Unit)? = null) {
+        val total = newPayments.sumOf { it.amount }
+        val updated = sale.copy(
+            payments = newPayments.sortedBy { it.date },
+            isPaid = sale.totalPrice > 0 && total >= sale.totalPrice - 0.01
+        )
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val updatedSale = sale.copy(isPaid = !sale.isPaid)
-                firebaseRepo.updateSale(updatedSale)
+                firebaseRepo.updateSale(updated)
+                withContext(Dispatchers.Main) { onDone?.invoke() }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(this@SalesActivity, "Erreur statut : ${e.message}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@SalesActivity, "Erreur paiement : ${e.message}", Toast.LENGTH_SHORT).show()
                 }
             }
         }
+    }
+
+    /**
+     * Fenêtre de gestion du paiement d'une vente : versements par tranches,
+     * solde du reste, ou remise à « non payé ».
+     */
+    private fun showPaymentsDialog(sale: EggSale) {
+        val d = DialogSalePaymentsBinding.inflate(LayoutInflater.from(this))
+        val dialog = AlertDialog.Builder(this).setView(d.root).create()
+        val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
+
+        // Ancienne vente marquée « payée » sans détail : on matérialise un versement unique
+        val legacyPaid = sale.payments.isEmpty() && sale.isPaid
+        val payments = if (legacyPaid) mutableListOf(SalePayment(sale.date, sale.totalPrice))
+                       else sale.payments.sortedBy { it.date }.toMutableList()
+
+        d.tvPaymentClient.text = sale.buyer ?: "Client anonyme"
+        d.tvPayTotal.text = "${fmt(sale.totalPrice)} $currency"
+        val paid = payments.sumOf { it.amount }
+        val remaining = (sale.totalPrice - paid).coerceAtLeast(0.0)
+        d.tvPayPaid.text = fmt(paid)
+        d.tvPayRemaining.text = fmt(remaining)
+        d.tvPayRemaining.setTextColor(getColor(if (remaining < 0.01) R.color.emerald_soft else R.color.error))
+        d.progressPayment.progress =
+            if (sale.totalPrice > 0) ((paid / sale.totalPrice) * 100).toInt().coerceIn(0, 100) else 0
+
+        // Historique des versements (appui long = supprimer)
+        d.llPayments.removeAllViews()
+        d.tvNoPayment.visibility = if (payments.isEmpty()) View.VISIBLE else View.GONE
+        payments.forEachIndexed { index, p ->
+            val row = TextView(this).apply {
+                text = "${index + 1}.  ${sdf.format(Date(p.date))}  —  ${fmt(p.amount)} $currency"
+                setTextColor(getColor(R.color.text_primary))
+                textSize = 13f
+                setPadding(0, 12, 0, 12)
+                if (!legacyPaid) {
+                    setOnLongClickListener {
+                        AlertDialog.Builder(this@SalesActivity)
+                            .setTitle("Supprimer ce versement ?")
+                            .setMessage("${fmt(p.amount)} $currency du ${sdf.format(Date(p.date))}")
+                            .setPositiveButton("Supprimer") { _, _ ->
+                                val newList = payments.toMutableList().apply { removeAt(index) }
+                                saveSalePayments(sale, newList) {
+                                    Toast.makeText(this@SalesActivity, "Versement supprimé", Toast.LENGTH_SHORT).show()
+                                    dialog.dismiss()
+                                }
+                            }
+                            .setNegativeButton("Annuler", null)
+                            .show()
+                        true
+                    }
+                }
+            }
+            d.llPayments.addView(row)
+        }
+
+        // Nouveau versement : masqué si la vente est déjà soldée
+        if (remaining < 0.01) {
+            d.llNewPayment.visibility = View.GONE
+        } else {
+            d.tilPaymentAmount.hint = "Montant versé ($currency)"
+            d.tilPaymentAmount.helperText = "Reste à payer : ${fmt(remaining)} $currency"
+            var payDate = Calendar.getInstance()
+            d.etPaymentDate.setText(sdf.format(payDate.time))
+            d.etPaymentDate.setOnClickListener {
+                DatePickerDialog(this, { _, y, m, day ->
+                    payDate = Calendar.getInstance().apply { set(y, m, day) }
+                    d.etPaymentDate.setText(sdf.format(payDate.time))
+                }, payDate.get(Calendar.YEAR), payDate.get(Calendar.MONTH), payDate.get(Calendar.DAY_OF_MONTH)).show()
+            }
+
+            d.btnAddPayment.setOnClickListener {
+                val amount = d.etPaymentAmount.text.toString().replace(',', '.').replace(" ", "").toDoubleOrNull()
+                if (amount == null || amount <= 0) {
+                    d.tilPaymentAmount.error = "Montant invalide"
+                    return@setOnClickListener
+                }
+                if (amount > remaining + 0.01) {
+                    d.tilPaymentAmount.error = "Dépasse le reste à payer (${fmt(remaining)})"
+                    return@setOnClickListener
+                }
+                saveSalePayments(sale, payments + SalePayment(payDate.timeInMillis, amount)) {
+                    val left = remaining - amount
+                    val msg = if (left < 0.01) "Vente soldée ✔" else "Versement enregistré — reste ${fmt(left)} $currency"
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    dialog.dismiss()
+                }
+            }
+
+            d.btnPayAll.setOnClickListener {
+                saveSalePayments(sale, payments + SalePayment(payDate.timeInMillis, remaining)) {
+                    Toast.makeText(this, "Vente soldée ✔", Toast.LENGTH_SHORT).show()
+                    dialog.dismiss()
+                }
+            }
+        }
+
+        // Remise à zéro (tout effacer)
+        if (payments.isEmpty()) {
+            d.btnResetPayments.visibility = View.GONE
+        } else {
+            d.btnResetPayments.setOnClickListener {
+                AlertDialog.Builder(this)
+                    .setTitle("Remettre en « non payé » ?")
+                    .setMessage("Tous les versements de cette vente seront effacés.")
+                    .setPositiveButton("Confirmer") { _, _ ->
+                        saveSalePayments(sale, emptyList()) {
+                            Toast.makeText(this, "Vente remise en non payé", Toast.LENGTH_SHORT).show()
+                            dialog.dismiss()
+                        }
+                    }
+                    .setNegativeButton("Annuler", null)
+                    .show()
+            }
+        }
+
+        dialog.show()
     }
 
     private fun observeSales() {
@@ -261,6 +388,8 @@ class SalesActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelect
             val trayPrice = dialogBinding.etUnitPrice.text.toString().toDoubleOrNull()
             val buyer = dialogBinding.etBuyer.text.toString()
             val phone = dialogBinding.etPhoneNumber.text.toString()
+            val advanceText = dialogBinding.etAdvance.text.toString().replace(',', '.').replace(" ", "")
+            val advance = if (advanceText.isBlank()) 0.0 else advanceText.toDoubleOrNull()
 
             if (traysCount == null || trayPrice == null) {
                 Toast.makeText(this, "Veuillez remplir les champs obligatoires", Toast.LENGTH_SHORT).show()
@@ -271,6 +400,12 @@ class SalesActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelect
             val unitPriceEgg = trayPrice / 30.0
             val totalPrice = traysCount * trayPrice
 
+            if (advance == null || advance < 0 || advance > totalPrice + 0.01) {
+                dialogBinding.tilAdvance.error = "Montant invalide (max ${fmt(totalPrice)})"
+                return@setOnClickListener
+            }
+            val initialPayments = if (advance > 0) listOf(SalePayment(selectedDate.timeInMillis, advance)) else emptyList()
+
             val sale = EggSale(
                 userId = userId ?: "",
                 date = selectedDate.timeInMillis,
@@ -279,8 +414,9 @@ class SalesActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelect
                 totalPrice = totalPrice,
                 buyer = if (buyer.isBlank()) null else buyer,
                 phoneNumber = if (phone.isBlank()) null else phone,
-                isPaid = false,
-                batchId = selectedBatchId
+                isPaid = advance > 0 && advance >= totalPrice - 0.01,
+                batchId = selectedBatchId,
+                payments = initialPayments
             )
 
             lifecycleScope.launch(Dispatchers.IO) {
@@ -316,6 +452,8 @@ class SalesActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelect
         dialogBinding.etUnitPrice.setText(trayPrice.toString())
         dialogBinding.etBuyer.setText(sale.buyer ?: "")
         dialogBinding.etPhoneNumber.setText(sale.phoneNumber ?: "")
+        // Les versements se gèrent via l'icône de statut, pas ici
+        dialogBinding.tilAdvance.visibility = View.GONE
         
         val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
         dialogBinding.etSaleDate.setText(sdf.format(Date(sale.date)))
@@ -355,7 +493,10 @@ class SalesActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelect
                         pricePerUnit = unitPriceEgg,
                         totalPrice = totalPrice,
                         buyer = if (buyer.isBlank()) null else buyer,
-                        phoneNumber = if (phone.isBlank()) null else phone
+                        phoneNumber = if (phone.isBlank()) null else phone,
+                        // Si la vente est payée par tranches, le statut suit le nouveau total
+                        isPaid = if (sale.payments.isEmpty()) sale.isPaid
+                                 else sale.payments.sumOf { it.amount } >= totalPrice - 0.01
                     )
                     firebaseRepo.updateSale(updatedSale)
                     withContext(Dispatchers.Main) {
@@ -552,14 +693,36 @@ class SalesActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelect
                 binding.tvDetails.text = "$trays tablettes x ${NumberFormats.plain().format(Math.round(trayPrice))}"
                 binding.tvTotal.text = "${NumberFormats.plain().format(Math.round(item.totalPrice))} $currency"
 
-                if (item.isPaid) {
-                    binding.ivPaidStatus.setImageResource(android.R.drawable.checkbox_on_background)
-                    binding.ivPaidStatus.imageTintList = android.content.res.ColorStateList.valueOf(binding.root.context.getColor(R.color.emerald_soft))
-                    binding.tvTotal.setTextColor(binding.root.context.getColor(R.color.emerald_soft))
-                } else {
-                    binding.ivPaidStatus.setImageResource(android.R.drawable.checkbox_off_background)
-                    binding.ivPaidStatus.imageTintList = android.content.res.ColorStateList.valueOf(binding.root.context.getColor(R.color.error))
-                    binding.tvTotal.setTextColor(binding.root.context.getColor(R.color.error))
+                val ctx = binding.root.context
+                val fmt = NumberFormats.plain()
+                when {
+                    item.isFullyPaid -> {
+                        binding.ivPaidStatus.setImageResource(android.R.drawable.checkbox_on_background)
+                        binding.ivPaidStatus.imageTintList = android.content.res.ColorStateList.valueOf(ctx.getColor(R.color.emerald_soft))
+                        binding.tvTotal.setTextColor(ctx.getColor(R.color.emerald_soft))
+                        if (item.payments.size > 1) {
+                            binding.tvPaymentInfo.visibility = View.VISIBLE
+                            binding.tvPaymentInfo.setTextColor(ctx.getColor(R.color.emerald_soft))
+                            binding.tvPaymentInfo.text = "Soldée en ${item.payments.size} versements"
+                        } else {
+                            binding.tvPaymentInfo.visibility = View.GONE
+                        }
+                    }
+                    item.isPartiallyPaid -> {
+                        // Payée par tranches, reste à encaisser
+                        binding.ivPaidStatus.setImageResource(android.R.drawable.checkbox_off_background)
+                        binding.ivPaidStatus.imageTintList = android.content.res.ColorStateList.valueOf(ctx.getColor(R.color.earthy_orange))
+                        binding.tvTotal.setTextColor(ctx.getColor(R.color.earthy_orange))
+                        binding.tvPaymentInfo.visibility = View.VISIBLE
+                        binding.tvPaymentInfo.setTextColor(ctx.getColor(R.color.earthy_orange))
+                        binding.tvPaymentInfo.text = "Versé ${fmt.format(Math.round(item.amountPaid))} · Reste ${fmt.format(Math.round(item.remaining))} $currency"
+                    }
+                    else -> {
+                        binding.ivPaidStatus.setImageResource(android.R.drawable.checkbox_off_background)
+                        binding.ivPaidStatus.imageTintList = android.content.res.ColorStateList.valueOf(ctx.getColor(R.color.error))
+                        binding.tvTotal.setTextColor(ctx.getColor(R.color.error))
+                        binding.tvPaymentInfo.visibility = View.GONE
+                    }
                 }
 
                 binding.ivPaidStatus.setOnClickListener { onStatusClick(item) }

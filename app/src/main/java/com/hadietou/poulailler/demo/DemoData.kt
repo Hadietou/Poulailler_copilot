@@ -123,10 +123,15 @@ object DemoData {
                     totalPrice = qty * price,
                     buyer = buyers[i % buyers.size],
                     phoneNumber = "2${(2000_0000..4999_9999).random()}",
-                    isPaid = i != 0,
+                    isPaid = i != 0 && i != 1,
                     firestoreId = "demo-sale-$i",
                     farmId = FARM_ID,
-                    batchId = BATCH_ID
+                    batchId = BATCH_ID,
+                    // Vente n°1 : payée par tranches (2 acomptes, reste à encaisser)
+                    payments = if (i == 1) listOf(
+                        SalePayment(n - daysAgo * DAY, qty * price * 0.4),
+                        SalePayment(n - (daysAgo - 2) * DAY, qty * price * 0.2)
+                    ) else emptyList()
                 )
             }
         }

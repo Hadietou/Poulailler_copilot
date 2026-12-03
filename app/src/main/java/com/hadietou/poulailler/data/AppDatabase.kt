@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.TypeConverters
 
 @Database(
     entities = [
@@ -18,9 +19,10 @@ import androidx.room.RoomDatabase
         Batch::class,
         HealthReminder::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = false
 )
+@TypeConverters(SalePaymentConverters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun userDao(): UserDao
     abstract fun eggEntryDao(): EggEntryDao

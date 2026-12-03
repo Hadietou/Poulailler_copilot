@@ -16,5 +16,23 @@ data class EggSale(
     val isPaid: Boolean = false,
     val firestoreId: String? = null,
     val farmId: String? = null,
-    val batchId: String? = null
-)
+    val batchId: String? = null,
+    /** Versements reçus (paiement par tranches). Vide pour les anciennes ventes. */
+    val payments: List<SalePayment> = emptyList()
+) {
+    /**
+     * Montant déjà encaissé. Une ancienne vente marquée « payée » sans détail
+     * de versements est considérée comme intégralement payée.
+     */
+    val amountPaid: Double
+        get() = if (payments.isEmpty() && isPaid) totalPrice else payments.sumOf { it.amount }
+
+    val remaining: Double
+        get() = (totalPrice - amountPaid).coerceAtLeast(0.0)
+
+    val isFullyPaid: Boolean
+        get() = isPaid || (totalPrice > 0 && remaining < 0.01)
+
+    val isPartiallyPaid: Boolean
+        get() = !isFullyPaid && amountPaid > 0.0
+}

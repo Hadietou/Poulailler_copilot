@@ -768,7 +768,7 @@ class FirebaseRepository {
             val sub = db.collection("sales").whereEqualTo("farmId", id)
                 .addSnapshotListener { s, e ->
                     val list = s?.documents?.mapNotNull { doc ->
-                        EggSale(0L, doc.getString("userId") ?: "", doc.getLong("date") ?: 0L, doc.getLong("quantity")?.toInt() ?: 0, doc.getDouble("pricePerUnit") ?: 0.0, doc.getDouble("totalPrice") ?: 0.0, doc.getString("buyer"), doc.getString("phoneNumber"), doc.getBoolean("isPaid") ?: false, doc.id, id, doc.getString("batchId"))
+                        EggSale(0L, doc.getString("userId") ?: "", doc.getLong("date") ?: 0L, doc.getLong("quantity")?.toInt() ?: 0, doc.getDouble("pricePerUnit") ?: 0.0, doc.getDouble("totalPrice") ?: 0.0, doc.getString("buyer"), doc.getString("phoneNumber"), doc.getBoolean("isPaid") ?: false, doc.id, id, doc.getString("batchId"), parseSalePayments(doc.get("payments")))
                     }?.sortedByDescending { it.date } ?: emptyList()
                     trySend(list)
                 }
@@ -1064,7 +1064,7 @@ class FirebaseRepository {
     suspend fun addSale(s: EggSale) {
         checkAndThrowIfBlocked()
         val fId = requireFarmId()
-        db.collection("sales").add(hashMapOf("userId" to auth.currentUser?.uid, "date" to s.date, "quantity" to s.quantity, "pricePerUnit" to s.pricePerUnit, "totalPrice" to s.totalPrice, "buyer" to s.buyer, "phoneNumber" to s.phoneNumber, "isPaid" to s.isPaid, "farmId" to fId, "batchId" to s.batchId)).fireAndForget("addSale")
+        db.collection("sales").add(hashMapOf("userId" to auth.currentUser?.uid, "date" to s.date, "quantity" to s.quantity, "pricePerUnit" to s.pricePerUnit, "totalPrice" to s.totalPrice, "buyer" to s.buyer, "phoneNumber" to s.phoneNumber, "isPaid" to s.isPaid, "payments" to salePaymentsToFirestore(s.payments), "farmId" to fId, "batchId" to s.batchId)).fireAndForget("addSale")
     }
 
     suspend fun updateSale(s: EggSale) {
@@ -1077,10 +1077,21 @@ class FirebaseRepository {
                 "totalPrice" to s.totalPrice,
                 "buyer" to s.buyer,
                 "phoneNumber" to s.phoneNumber,
-                "isPaid" to s.isPaid
+                "isPaid" to s.isPaid,
+                "payments" to salePaymentsToFirestore(s.payments)
             ) as Map<String, Any>).fireAndForget("updateSale")
         }
     }
+
+    private fun salePaymentsToFirestore(list: List<SalePayment>): List<Map<String, Any>> =
+        list.map { mapOf("date" to it.date, "amount" to it.amount) }
+
+    private fun parseSalePayments(raw: Any?): List<SalePayment> =
+        (raw as? List<*>)?.mapNotNull { item ->
+            val m = item as? Map<*, *> ?: return@mapNotNull null
+            val amount = (m["amount"] as? Number)?.toDouble() ?: return@mapNotNull null
+            SalePayment((m["date"] as? Number)?.toLong() ?: 0L, amount)
+        }?.sortedBy { it.date } ?: emptyList()
 
     suspend fun deleteSale(saleId: String) {
         checkAndThrowIfBlocked()
